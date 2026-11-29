@@ -176,11 +176,13 @@ public final class SystemMonitor: @unchecked Sendable {
                 battery.cycleCount = (property("CycleCount") as? NSNumber)?.intValue
                 battery.designCycleCount = (property("DesignCycleCount9C") as? NSNumber)?.intValue
                 // Newer macOS keeps capacities in a "BatteryData" dictionary; older versions at the top level.
+                // The nominal capacity comes first: it's the one System Settings' "Maximum Capacity" follows, while
+                // the raw full-charge capacity reads a few points lower.
                 let data = property("BatteryData") as? [String: Any] ?? [:]
                 battery.health = Self.health(
                     design: (property("DesignCapacity") as? NSNumber)?.intValue ?? (data["DesignCapacity"] as? NSNumber)?.intValue,
-                    full: [(property("AppleRawMaxCapacity") as? NSNumber)?.intValue, (property("NominalChargeCapacity") as? NSNumber)?.intValue,
-                           (data["NominalChargeCapacity"] as? NSNumber)?.intValue, (data["FullChargeCapacity"] as? NSNumber)?.intValue]
+                    full: [(property("NominalChargeCapacity") as? NSNumber)?.intValue, (data["NominalChargeCapacity"] as? NSNumber)?.intValue,
+                           (property("AppleRawMaxCapacity") as? NSNumber)?.intValue, (data["FullChargeCapacity"] as? NSNumber)?.intValue]
                         .compactMap { $0 }.first)
             }
             return battery
@@ -211,9 +213,10 @@ public final class SystemMonitor: @unchecked Sendable {
         return moved
     }
 
-    /// Loopback, and tunnels whose traffic is also counted on the physical interface carrying it.
+    /// Loopback, tunnels, and bridges (Thunderbolt Bridge, virtual machines' `bridge100` and `vmenet`) whose
+    /// traffic is also counted on the physical interface carrying it.
     static func isCounted(_ name: String) -> Bool {
-        !["lo", "utun", "ipsec", "ppp", "gif", "stf", "tun", "tap"].contains { name.hasPrefix($0) }
+        !["lo", "utun", "ipsec", "ppp", "gif", "stf", "tun", "tap", "bridge", "vmenet"].contains { name.hasPrefix($0) }
     }
 
     /// 64-bit byte counters per interface (the `getifaddrs` ones are 32-bit and wrap every 4 GB).

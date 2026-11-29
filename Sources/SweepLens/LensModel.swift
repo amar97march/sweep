@@ -29,6 +29,12 @@ public struct LensItem: Identifiable, Sendable, Hashable {
         return directory.status == .scanned || { if case .partial = directory.status { true } else { false } }()
     }
 
+    /// Whether double-clicking does something: opens a folder, or expands the "smaller items" bucket.
+    public var canOpen: Bool {
+        if case .other = kind { return true }
+        return isOpenable
+    }
+
     public var statusNote: String? {
         switch directory?.status {
         case .inaccessible?: "No access"

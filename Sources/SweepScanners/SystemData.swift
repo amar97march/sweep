@@ -148,16 +148,18 @@ public struct SystemDataScanner: Sendable {
             symbol: "hammer.fill", bytes: sum([environment.user("Library/Developer")]),
             handling: .review, destination: .cleanup("developerJunk"))
 
+        let deviceBackups = environment.user("Library/Application Support/MobileSync/Backup")
         add("deviceFiles", "iPhone and iPad files",
             "Device backups and software updates downloaded to restore them. macOS sometimes lists these under iOS Files.",
             symbol: "iphone.gen3",
-            bytes: sum([environment.user("Library/Application Support/MobileSync/Backup"),
+            bytes: sum([deviceBackups,
                         environment.user("Library/iTunes/iPhone Software Updates"),
                         environment.user("Library/iTunes/iPad Software Updates")]),
             handling: .review, destination: .cleanup("deviceBackups"))
 
-        // App data and hidden folders, minus the parts above that live inside them.
-        let claimed = models + [finder.dockerDiskImage].compactMap { $0 }
+        // App data and hidden folders, minus the parts above that live inside them (device backups are in
+        // Application Support).
+        let claimed = models + [finder.dockerDiskImage].compactMap { $0 } + [deviceBackups]
         progress("Measuring app data")
         let appFolders = ["Library/Application Support", "Library/Containers", "Library/Group Containers"].map(environment.user)
         add("appData", "App data",

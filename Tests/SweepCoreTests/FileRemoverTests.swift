@@ -157,4 +157,19 @@ import Testing
         #expect(root.fileCount == 1)
         #expect(!a.removeEntry(named: "b"))
     }
+
+    @Test func foldersThatShrankMoveDownAmongTheirNeighbours() throws {
+        let fixture = try Fixture()
+        try fixture.file("big/deep/huge.bin", bytes: 400_000)
+        try fixture.file("middle/file.bin", bytes: 200_000)
+        try fixture.file("small/file.bin", bytes: 50_000)
+        var options = ScanOptions()
+        options.mountPointsOverride = ["/"]
+        let root = try DiskTreeScanner(options: options).scan(fixture.root).root
+        #expect(root.children.map(\.name) == ["big", "middle", "small"])
+        let deep = try #require(root.children.first?.children.first)
+        #expect(deep.removeEntry(named: "huge.bin"))
+        // "big" is now the smallest, two levels above what was removed.
+        #expect(root.children.map(\.name) == ["middle", "small", "big"])
+    }
 }

@@ -72,6 +72,10 @@ import Testing
         #expect(!SystemMonitor.isCounted("lo0"))
         #expect(!SystemMonitor.isCounted("utun4"))
         #expect(!SystemMonitor.isCounted("ipsec0"))
+        // A virtual machine's traffic also crosses en0; Thunderbolt Bridge also counts on its member interface.
+        #expect(!SystemMonitor.isCounted("bridge100"))
+        #expect(!SystemMonitor.isCounted("vmenet0"))
+        #expect(!SystemMonitor.isCounted("bridge0"))
     }
 
     @Test func readsLiveCountersWithoutRoot() {

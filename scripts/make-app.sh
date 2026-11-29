@@ -20,7 +20,9 @@ iconset=.build/AppIcon.iconset
 swift scripts/make-icon.swift "$iconset" >/dev/null
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
 
-version=${VERSION:-$(git describe --tags --always 2>/dev/null || echo 0.1.0)}
+version=${VERSION:-$(git describe --tags --abbrev=0 2>/dev/null || echo 0.1.0)}
+# Tags are "v0.1.0"; bundle versions and file names are "0.1.0".
+version=${version#v}
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

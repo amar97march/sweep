@@ -88,6 +88,8 @@ import Testing
         ], plist: ["CriticalUpdateInstall": false])
         #expect(checks["fileVault"]?.status == .problem)
         #expect(checks["fileVault"]?.fix != nil)
+        let encrypting = checklist(["fdesetup status": (0, "FileVault is On.\nEncryption in progress: Percent completed = 3.2\n")])
+        #expect(encrypting["fileVault"]?.status == .warning)
         #expect(checks["firewall"]?.status == .warning)
         #expect(checks["gatekeeper"]?.status == .problem)
         #expect(checks["sip"]?.status == .problem)
@@ -171,6 +173,9 @@ import Testing
         #expect(unset.choice(of: format) == 0, "unset means PNG")
         let jpeg = TweakStore(run: CommandLog(["defaults read": (0, "jpg\n")]).run)
         #expect(jpeg.choice(of: format) == 1)
+        // Deleting a key that isn't set is already the default, as `defaults` words it today.
+        let missing = TweakStore(run: CommandLog(["defaults delete": (1, "Error: Could not find key 'AppleShowAllFiles' in domain 'com.apple.finder'.\nDefaults have not been changed.\n")]).run)
+        #expect(missing.set(hidden, choice: 1))
 
         store.relaunch("Finder")
         store.relaunch("loginwindow")

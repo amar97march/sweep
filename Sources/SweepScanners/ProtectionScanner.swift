@@ -135,6 +135,13 @@ public struct ProtectionScanner: Sendable {
             let reasons = Self.suspicionReasons(plist: plist, item: item, home: environment.home)
             guard !reasons.isEmpty else { return nil }
             let isSystem = !plist.hasPrefix(environment.home)
+            // A plist inside an app bundle belongs to the app: removing it would break the app's signature, and
+            // can't be undone. It's listed, but switched off in System Settings or removed with the app.
+            if plist.contains(".app/") {
+                return ScanItem(id: "suspicious:" + plist, title: item.name, subtitle: reasons.joined(separator: " · "),
+                                size: 0, isSelectedByDefault: false, action: .none,
+                                note: "Part of an app: turn it off in System Settings → General → Login Items, or uninstall the app")
+            }
             return ScanItem(id: "suspicious:" + plist, title: item.name, subtitle: reasons.joined(separator: " · "),
                             size: 0, isSelectedByDefault: false,
                             action: .custom(kind: "removeBackgroundItem",

@@ -125,8 +125,10 @@ public struct TweakStore: Sendable {
         if let value = tweak.choices[index].value {
             return run("/usr/bin/defaults", ["write", tweak.domain, tweak.key] + value.arguments).status == 0
         }
+        // A key or domain that isn't there is already at macOS's default. (`defaults` says "Could not find key"
+        // or "Domain … not found"; older versions said "does not exist".)
         let result = run("/usr/bin/defaults", ["delete", tweak.domain, tweak.key])
-        return result.status == 0 || result.output.contains("does not exist")
+        return result.status == 0 || ["Could not find key", "not found", "does not exist"].contains { result.output.contains($0) }
     }
 
     public func restoreDefault(_ tweak: Tweak) {

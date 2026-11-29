@@ -86,23 +86,31 @@ extension SizeSnapshot {
         }
         var found: [Growth] = []
         func explain(_ node: DirectoryNode, _ growth: Growth) {
-            let grown = node.children.compactMap { child in change(child.path, now: child.allocatedSize).map { (child, $0) } }
-                .filter { $0.1.delta >= Int64(minimum) }
+            let changes = node.children.compactMap { child in change(child.path, now: child.allocatedSize).map { (child, $0) } }
+            let grown = changes.filter { $0.1.delta >= Int64(minimum) }
             let files = node.files.compactMap { file in change(Self.join(node.path, file.name), now: file.allocatedSize) }
                 .filter { $0.delta >= Int64(minimum) }
             let explained = grown.reduce(Int64(0)) { $0 + $1.1.delta } + files.reduce(Int64(0)) { $0 + $1.delta }
             if !grown.isEmpty || !files.isEmpty, Double(explained) >= Double(growth.delta) * 0.7 {
                 for (child, childGrowth) in grown { explain(child, childGrowth) }
                 found += files
+                for (child, childChange) in changes where childChange.delta < Int64(minimum) { search(child) }
             } else {
                 found.append(growth)
             }
         }
-        for child in root.children {
-            if let growth = change(child.path, now: child.allocatedSize), growth.delta >= Int64(minimum) { explain(child, growth) }
+        // Growth inside a folder that didn't grow much as a whole: ~/Library/Caches shrinking by 8 GB hides a
+        // container in ~/Library that grew by 6 GB.
+        func search(_ node: DirectoryNode) {
+            guard case .size = previous(node.path) else { return }
+            for child in node.children {
+                guard let growth = change(child.path, now: child.allocatedSize) else { continue }
+                if growth.delta >= Int64(minimum) { explain(child, growth) } else { search(child) }
+            }
+            found += node.files.compactMap { change(Self.join(node.path, $0.name), now: $0.allocatedSize) }
+                .filter { $0.delta >= Int64(minimum) }
         }
-        found += root.files.compactMap { change(Self.join(root.path, $0.name), now: $0.allocatedSize) }
-            .filter { $0.delta >= Int64(minimum) }
+        search(root)
         return Array(found.sorted { $0.delta > $1.delta }.prefix(limit))
     }
 }

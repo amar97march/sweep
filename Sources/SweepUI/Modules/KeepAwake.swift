@@ -50,8 +50,9 @@ public final class KeepAwakeModel {
         self.environment = environment ?? (Preferences.isThrowaway ? .inert : .live)
         keepsDisplayOn = Preferences.object(forKey: "keepAwake.display") as? Bool ?? true
         stopsOnLowBattery = Preferences.object(forKey: "keepAwake.lowBattery") as? Bool ?? true
-        quitObserver = NotificationCenter.default.addObserver(forName: NSWorkspace.didTerminateApplicationNotification,
-                                                              object: nil, queue: .main) { [weak self] _ in
+        // NSWorkspace posts app launches and quits on its own notification center, not the default one.
+        quitObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didTerminateApplicationNotification,
+                                                                         object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.check(now: Date()) }
         }
     }

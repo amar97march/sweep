@@ -17,6 +17,87 @@ import Testing
         Data([0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0x00, 0x00, 0x01]) + Data(repeating: 0, count: 24) + Data(payload.utf8)
     }
 
+    @Test func atTakesAWholeExpression() {
+        let rules = #"rule r { strings: $a = "MARK" condition: $a at 100 + 4 }"#
+        var data = Data(repeating: 0x2E, count: 120)
+        #expect(matches(rules, data).isEmpty, "no MARK anywhere")
+        data.replaceSubrange(104..<108, with: Data("MARK".utf8))
+        #expect(matches(rules, data) == ["r"])
+    }
+
+    @Test func aPrivateRuleAfterASkippedOneStaysPrivate() {
+        let set = YaraRuleSet(source: """
+            rule unsupported { condition: math.entropy(0, filesize) > 7 }
+            private rule helper { condition: uint32(0) == 0xFEEDFACF }
+            rule uses { condition: helper }
+            """)
+        #expect(set.skipped.map(\.name) == ["unsupported"])
+        #expect(set.matches(macho("x")) == ["uses"])
+    }
+
+    @Test func malformedRulesAreSkippedInsteadOfCrashing() {
+        let set = YaraRuleSet(source: """
+            rule jump { strings: $a = { AA [2- } condition: $a }
+            rule bar { strings: $a = { AA | BB } condition: $a }
+            rule huge { condition: uint32(0x7FFFFFFFFFFFFFFF) == 1 or hash.md5(0x7FFFFFFFFFFFFFFF, 0x7FFFFFFFFFFFFFFF) == "x" }
+            rule minimum { condition: (-9223372036854775807 - 1) \\ -1 == 0 }
+            rule aa { condition: bb }
+            rule bb { condition: aa }
+            """)
+        #expect(set.skipped.map(\.name) == ["jump", "bar"])
+        #expect(set.matches(bytes("anything at all")).isEmpty)
+    }
+
+    @Test func anonymousStringsAreKeptApart() {
+        let rules = """
+            rule every { strings: $ = "AAAA" $ = "BBBB" condition: all of them }
+            rule some { strings: $ = "AAAA" $ = "BBBB" condition: any of them }
+            """
+        #expect(matches(rules, bytes("only BBBB here")) == ["some"])
+        #expect(matches(rules, bytes("only AAAA here")) == ["some"])
+        #expect(matches(rules, bytes("AAAA and BBBB")) == ["every", "some"])
+    }
+
+    @Test func loopVariablesCanHaveLongNames() {
+        let rules = #"rule r { strings: $x = "ab" condition: for any idx in (1..#x) : (@x[idx] == 2) }"#
+        #expect(matches(rules, bytes("..ab")) == ["r"])
+        #expect(matches(rules, bytes(".ab.")).isEmpty)
+        // A one-letter name outside any loop is still a rule.
+        #expect(matches("rule a { condition: true } rule b { condition: a }", bytes("x")) == ["a", "b"])
+    }
+
+    @Test func aRepeatedRuleNameIsSkipped() {
+        let set = YaraRuleSet(source: """
+            rule dup { strings: $a = "AAAA" condition: $a }
+            rule dup { strings: $a = "BBBB" condition: $a }
+            """)
+        #expect(set.skipped.map(\.name) == ["dup"])
+        #expect(set.matches(bytes("only BBBB")).isEmpty)
+        #expect(set.matches(bytes("only AAAA")) == ["dup"])
+    }
+
+    @Test func unsupportedRegexModifiersSkipTheRule() {
+        let set = YaraRuleSet(source: """
+            rule w { strings: $a = /hello/ wide condition: $a }
+            rule f { strings: $a = /cat/ fullword condition: $a }
+            """)
+        #expect(set.skipped.map(\.name) == ["w", "f"])
+    }
+
+    @Test func notOfSomethingUnknownIsStillFalse() {
+        #expect(matches("rule r { condition: not (uint32(100) == 5) }", bytes("tiny")).isEmpty)
+        #expect(matches("rule r { condition: not (uint32(0) == 5) }", bytes("tiny")) == ["r"])
+    }
+
+    @Test func signedReadsAreSignExtended() {
+        let rules = """
+            rule i8 { condition: int8(0) == -1 }
+            rule i16 { condition: int16(0) < 0 }
+            rule u8 { condition: uint8(0) == 255 }
+            """
+        #expect(matches(rules, Data([0xFF, 0xFF, 0, 0])) == ["i8", "i16", "u8"])
+    }
+
     @Test func textModifiers() {
         let rules = """
             rule plain { strings: $a = "evil" condition: $a }

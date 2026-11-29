@@ -168,7 +168,8 @@ public enum Signer: Sendable, Equatable, Codable {
         guard let leaf = certificates.first else { return .adHoc }
         let subject = SecCertificateCopySubjectSummary(leaf) as String? ?? "an unknown developer"
         let team = details[kSecCodeInfoTeamIdentifier as String] as? String
-        if subject.hasPrefix("Developer ID Application: ") || satisfies("anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists") {
+        // Only Apple's chain decides: anyone can make a certificate whose name starts "Developer ID Application:".
+        if satisfies("anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists") {
             let name = subject.replacingOccurrences(of: "Developer ID Application: ", with: "")
                 .replacingOccurrences(of: team.map { " (\($0))" } ?? "", with: "")
             return .developerID(name: name, team: team, notarized: satisfies("notarized"))

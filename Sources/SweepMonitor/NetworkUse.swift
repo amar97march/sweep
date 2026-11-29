@@ -1,37 +1,80 @@
 import Foundation
 import Network
 
-/// Bytes a process has sent and received, as `nettop` counts them (since the process started).
+/// Bytes a process has sent and received over the connections it has open right now, as `nettop` counts them.
+/// (nettop adds up open flows only: when a connection closes, its bytes drop out of the process's total.)
 public struct ProcessTraffic: Sendable, Equatable {
+    /// One open connection or socket, named the way nettop lists it ("tcp4 10.0.0.2:52000<->17.1.2.3:443").
+    public struct Flow: Sendable, Equatable {
+        public let id: String
+        public let bytesIn: UInt64
+        public let bytesOut: UInt64
+
+        public init(id: String, bytesIn: UInt64, bytesOut: UInt64) {
+            self.id = id
+            self.bytesIn = bytesIn
+            self.bytesOut = bytesOut
+        }
+    }
+
     public let pid: pid_t
     public let name: String
     public let bytesIn: UInt64
     public let bytesOut: UInt64
+    /// The flows the totals are made of; empty when the reading didn't list them.
+    public let flows: [Flow]
 
-    public init(pid: pid_t, name: String, bytesIn: UInt64, bytesOut: UInt64) {
+    public init(pid: pid_t, name: String, bytesIn: UInt64, bytesOut: UInt64, flows: [Flow] = []) {
         self.pid = pid
         self.name = name
         self.bytesIn = bytesIn
         self.bytesOut = bytesOut
+        self.flows = flows
     }
 }
 
 public enum NetworkReader {
     public typealias Run = @Sendable (String, [String]) -> String?
 
-    /// One reading of every process's traffic. Read-only; needs no special permission.
-    public static func read(run: Run = SensorLog.runCommand) -> [ProcessTraffic] {
-        run("/usr/bin/nettop", ["-P", "-L", "1", "-n", "-x", "-J", "bytes_in,bytes_out"]).map(parse) ?? []
+    /// One reading of every process's traffic, flow by flow, or `nil` if nettop failed. Read-only; needs no
+    /// special permission.
+    public static func read(run: Run = SensorLog.runCommand) -> [ProcessTraffic]? {
+        run("/usr/bin/nettop", ["-L", "1", "-n", "-x", "-J", "bytes_in,bytes_out"]).map(parse)
     }
 
-    /// `nettop -P -L 1 -x -J bytes_in,bytes_out` prints ",bytes_in,bytes_out," then "name.pid,in,out," per process.
+    /// `nettop -L 1 -x -J bytes_in,bytes_out` prints ",bytes_in,bytes_out," then "name.pid,in,out," per process,
+    /// each followed by its flows, "tcp4 local<->remote,in,out," (empty numbers for sockets that moved nothing).
     static func parse(_ output: String) -> [ProcessTraffic] {
-        output.split(separator: "\n").compactMap { line in
-            let fields = line.split(separator: ",", omittingEmptySubsequences: false)
-            guard fields.count >= 3, let dot = fields[0].lastIndex(of: "."), let pid = pid_t(fields[0][fields[0].index(after: dot)...]),
-                  let bytesIn = UInt64(fields[1]), let bytesOut = UInt64(fields[2]) else { return nil }
-            return ProcessTraffic(pid: pid, name: String(fields[0][..<dot]), bytesIn: bytesIn, bytesOut: bytesOut)
+        var processes: [ProcessTraffic] = []
+        var current: (pid: pid_t, name: String, bytesIn: UInt64, bytesOut: UInt64)?
+        var flows: [ProcessTraffic.Flow] = []
+        func finish() {
+            if let current {
+                processes.append(ProcessTraffic(pid: current.pid, name: current.name, bytesIn: current.bytesIn,
+                                                bytesOut: current.bytesOut, flows: flows))
+            }
+            current = nil
+            flows = []
         }
+        for line in output.split(separator: "\n") {
+            let fields = line.split(separator: ",", omittingEmptySubsequences: false)
+            guard fields.count >= 3 else { continue }
+            // A flow line belongs to the process above it. (Checked first: an IPv6 flow such as
+            // "tcp6 fe80::1.5000<->fe80::2.443" would otherwise read as a process with ID 443.)
+            if fields[0].contains("<->") {
+                if current != nil {
+                    flows.append(ProcessTraffic.Flow(id: String(fields[0]), bytesIn: UInt64(fields[1]) ?? 0,
+                                                     bytesOut: UInt64(fields[2]) ?? 0))
+                }
+                continue
+            }
+            finish()
+            guard let dot = fields[0].lastIndex(of: "."), let pid = pid_t(fields[0][fields[0].index(after: dot)...]),
+                  let bytesIn = UInt64(fields[1]), let bytesOut = UInt64(fields[2]) else { continue }
+            current = (pid, String(fields[0][..<dot]), bytesIn, bytesOut)
+        }
+        finish()
+        return processes
     }
 
     /// Whether the Mac is on a connection the system marks as expensive (an iPhone hotspot, a cellular modem).
@@ -57,15 +100,19 @@ final class LockedFlag: @unchecked Sendable {
     func set(_ new: Bool) { lock.withLock { flag = new } }
 }
 
-/// Turns cumulative per-process byte counts into bytes per app between readings.
+/// Turns nettop readings into bytes per app between readings.
+///
+/// nettop's numbers are what each open flow has moved so far, and a process's total is the sum of its open
+/// flows, so a total that went down only means a connection closed. The ledger therefore compares flow by flow:
+/// a flow seen last time counts what it grew by, and a new one counts in full, since it opened after the last
+/// reading. A process seen for the first time counts in full for the same reason.
 public struct TrafficLedger: Sendable {
     private var previous: [pid_t: ProcessTraffic] = [:]
     private var hasBaseline = false
 
     public init() {}
 
-    /// Bytes received and sent per app since the last call; the first call is the baseline. A process seen for the
-    /// first time counts in full, since nettop counts from when it started.
+    /// Bytes received and sent per app since the last call; the first call is the baseline.
     public mutating func add(_ readings: [ProcessTraffic], app: (pid_t) -> EnergyApp) -> [EnergyApp: (received: UInt64, sent: UInt64)] {
         defer {
             previous = Dictionary(readings.map { ($0.pid, $0) }, uniquingKeysWith: { _, last in last })
@@ -76,15 +123,43 @@ public struct TrafficLedger: Sendable {
         for reading in readings {
             // The same process ID with another name is a new process.
             let before = previous[reading.pid].flatMap { $0.name == reading.name ? $0 : nil }
-            // Counters only grow while a process lives; a smaller number means its flows were reset.
-            let received = reading.bytesIn >= (before?.bytesIn ?? 0) ? reading.bytesIn - (before?.bytesIn ?? 0) : reading.bytesIn
-            let sent = reading.bytesOut >= (before?.bytesOut ?? 0) ? reading.bytesOut - (before?.bytesOut ?? 0) : reading.bytesOut
+            let (received, sent) = Self.moved(from: before, to: reading)
             guard received + sent > 0 else { continue }
             let owner = app(reading.pid)
             let total = used[owner] ?? (0, 0)
             used[owner] = (total.received + received, total.sent + sent)
         }
         return used
+    }
+
+    static func moved(from before: ProcessTraffic?, to now: ProcessTraffic) -> (received: UInt64, sent: UInt64) {
+        guard let before else { return (now.bytesIn, now.bytesOut) }
+        guard !now.flows.isEmpty || !before.flows.isEmpty else {
+            // Without the flows, only growth is certain: a smaller total may just mean a connection closed.
+            return (now.bytesIn - min(now.bytesIn, before.bytesIn), now.bytesOut - min(now.bytesOut, before.bytesOut))
+        }
+        func byID(_ flows: [ProcessTraffic.Flow]) -> [String: (bytesIn: UInt64, bytesOut: UInt64)] {
+            var totals: [String: (bytesIn: UInt64, bytesOut: UInt64)] = [:]
+            for flow in flows {
+                let total = totals[flow.id] ?? (0, 0)
+                totals[flow.id] = (total.bytesIn + flow.bytesIn, total.bytesOut + flow.bytesOut)
+            }
+            return totals
+        }
+        let earlier = byID(before.flows)
+        var received: UInt64 = 0, sent: UInt64 = 0
+        for (id, bytes) in byID(now.flows) {
+            let was = earlier[id] ?? (0, 0)
+            if bytes.bytesIn >= was.bytesIn && bytes.bytesOut >= was.bytesOut {
+                received += bytes.bytesIn - was.bytesIn
+                sent += bytes.bytesOut - was.bytesOut
+            } else {
+                // Fewer bytes under the same name: the old connection closed and a new one reused its addresses.
+                received += bytes.bytesIn
+                sent += bytes.bytesOut
+            }
+        }
+        return (received, sent)
     }
 }
 

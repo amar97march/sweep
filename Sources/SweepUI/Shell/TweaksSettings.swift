@@ -26,6 +26,7 @@ public final class TweaksModel {
     public private(set) var needsRelaunch: Set<String> = []
     public private(set) var failure: String?
     @ObservationIgnored let engine: Engine
+    @ObservationIgnored private var changedWhileLoading: Set<String> = []
 
     public init(engine: Engine? = nil) {
         self.engine = engine ?? (Preferences.isThrowaway ? .inert : .live)
@@ -33,9 +34,12 @@ public final class TweaksModel {
 
     func load() async {
         let engine = engine
-        choices = await Task.detached(priority: .userInitiated) {
+        changedWhileLoading = []
+        let loaded = await Task.detached(priority: .userInitiated) {
             Dictionary(uniqueKeysWithValues: Tweak.all.map { ($0.id, engine.choice($0)) })
         }.value
+        // A tweak changed while the values were being read keeps the change, not the value read before it.
+        for (id, choice) in loaded where !changedWhileLoading.contains(id) { choices[id] = choice }
     }
 
     public func choice(_ tweak: Tweak) -> Int {
@@ -50,12 +54,14 @@ public final class TweaksModel {
         }
         failure = nil
         choices[tweak.id] = choice
+        changedWhileLoading.insert(tweak.id)
         if let process = tweak.relaunch { needsRelaunch.insert(process) }
     }
 
-    /// Puts every tweak back to macOS's own default.
+    /// Puts every tweak back to macOS's own default. Every key is deleted, not only those Sweep shows as changed:
+    /// a value set outside Sweep that matches none of the choices ("JPG") shows as the default but isn't.
     public func restoreAll() {
-        for tweak in Tweak.all where tweak.choices[choice(tweak)].value != nil {
+        for tweak in Tweak.all {
             set(tweak, choice: tweak.choices.firstIndex { $0.value == nil } ?? 0)
         }
     }

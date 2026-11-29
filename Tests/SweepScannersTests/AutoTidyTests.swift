@@ -43,11 +43,15 @@ import Testing
         let folder = try mac.file("Downloads/Project/readme.md")
         let unfinished = try mac.file("Downloads/movie.mp4.crdownload")
         let recent = try mac.file("Downloads/today.pdf")
-        for path in [old, unfinished] { try age(path, days: 90) }
+        // A folder whose own date is old but holds a file edited today is still in use.
+        let active = try mac.file("Downloads/Active/src/main.py")
+        for path in [old, unfinished, folder] { try age(path, days: 90) }
         try age((folder as NSString).deletingLastPathComponent, days: 90)
+        try age(mac.home + "/Downloads/Active", days: 90)
         try age(recent, days: 1)
         let items = tidy(mac).candidates(for: TidyRule(kind: .oldDownloads, isEnabled: true, days: 60))
         #expect(Set(items.map(\.id)) == [old, mac.home + "/Downloads/Project"])
+        #expect(FileManager.default.fileExists(atPath: active))
     }
 
     @Test func tidyingMovesOnlyWhatTheRulePicked() throws {

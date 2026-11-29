@@ -17,6 +17,13 @@ public enum CleanupPerformer {
         for (index, item) in items.enumerated() {
             defer { progress(index + 1, items.count) }
             guard case .remove(let paths, let mode) = item.action, !paths.isEmpty else { continue }
+            // An app controls its own container, so it could have swapped a folder there for a link to
+            // ~/Documents since the scan; the scan only checked the path then.
+            if let moved = paths.first(where: { Self.isInContainer($0) && !Self.isPlainPath(($0 as NSString).deletingLastPathComponent) }) {
+                records[item.id] = ActionRecord(itemID: item.id, title: item.title, detail: item.subtitle ?? moved, bytes: 0,
+                                                outcome: .skipped("Its folder changed since the scan; scan again"))
+                continue
+            }
             let share = item.size / UInt64(paths.count)
             let results = remover.remove(paths.map { RemovalRequest(path: $0, bytes: share) }, mode: mode)
             let deniedPaths = results.filter { $0.outcome == .failed(reason: "Permission denied") }.map(\.path)
@@ -58,6 +65,11 @@ public enum CleanupPerformer {
             }
         }
         return items.compactMap { records[$0.id] }
+    }
+
+    /// Inside an app's sandbox container, which the app itself can rearrange.
+    static func isInContainer(_ path: String) -> Bool {
+        path.contains("/Library/Containers/") || path.contains("/Library/Group Containers/")
     }
 
     /// True when no part of `path` is a symlink, so root would delete exactly what was checked.

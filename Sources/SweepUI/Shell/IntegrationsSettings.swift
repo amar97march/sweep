@@ -28,14 +28,20 @@ final class IntegrationsModel {
 
     private(set) var tools: [Tool] = []
     private(set) var isRefreshing = false
+    @ObservationIgnored private var generation = 0
 
     func refresh(_ locations: ToolLocations) {
         isRefreshing = true
+        generation += 1
+        let current = generation
         Task.detached(priority: .userInitiated) { [weak self] in
             let tools = Self.detect(locations)
             await MainActor.run {
-                self?.tools = tools
-                self?.isRefreshing = false
+                // A slower, older refresh (with the locations from before the user picked a folder) mustn't
+                // replace a newer one.
+                guard let self, self.generation == current else { return }
+                self.tools = tools
+                self.isRefreshing = false
             }
         }
     }

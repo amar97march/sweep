@@ -94,7 +94,7 @@ public struct AutoTidy: Sendable {
             entries = Self.contents(downloads).filter { !Self.isUnfinishedDownload($0) }
         }
         return entries.compactMap { path -> ScanItem? in
-            guard let touched = lastTouched(path), touched < cutoff else { return nil }
+            guard let touched = lastTouched(path), touched < cutoff, !Self.hasChanges(inside: path, since: cutoff) else { return nil }
             return ScanItem(id: path, title: (path as NSString).lastPathComponent, subtitle: path, size: Measure.size(path),
                             date: touched, isSelectedByDefault: true, action: .remove(paths: [path], mode: .moveToTrash))
         }
@@ -114,6 +114,25 @@ public struct AutoTidy: Sendable {
     static func isScreenCapture(_ path: String) -> Bool {
         guard let item = MDItemCreate(kCFAllocatorDefault, path as CFString) else { return false }
         return (MDItemCopyAttribute(item, "kMDItemIsScreenCapture" as CFString) as? Bool) == true
+    }
+
+    /// Whether anything inside the folder at `path` changed since `date`. Editing a file deep inside a folder
+    /// doesn't change the folder's own date, so a project kept in Downloads would otherwise look untouched.
+    /// A folder too big to check counts as changed. False for files.
+    static func hasChanges(inside path: String, since date: Date, limit: Int = 50_000) -> Bool {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue,
+              let walker = FileManager.default.enumerator(at: URL(fileURLWithPath: path),
+                                                          includingPropertiesForKeys: [.contentModificationDateKey])
+        else { return false }
+        var seen = 0
+        for case let url as URL in walker {
+            seen += 1
+            if seen > limit { return true }
+            if let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+               modified >= date { return true }
+        }
+        return false
     }
 
     static func isUnfinishedDownload(_ path: String) -> Bool {

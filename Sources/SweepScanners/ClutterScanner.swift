@@ -149,7 +149,8 @@ public struct ClutterScanner: Sendable {
             let path = folder + "/" + name
             let added = Self.addedDate(path) ?? Measure.modificationDate(path) ?? .distantFuture
             guard added < cutoff else { continue }
-            let item = ScanItem(id: "download:" + path, title: name, subtitle: path, size: Measure.size(path),
+            // The plain path, like the other Declutter items: an old download that is also a large file is one item.
+            let item = ScanItem(id: path, title: name, subtitle: path, size: Measure.size(path),
                                 date: added, isSelectedByDefault: false,
                                 action: .remove(paths: [path], mode: .moveToTrash))
             switch (name as NSString).pathExtension.lowercased() {

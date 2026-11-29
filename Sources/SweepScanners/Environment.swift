@@ -131,7 +131,8 @@ public enum Measure {
     public static func tree(_ path: String, threads: Int = 8) -> DirectoryNode? {
         var options = ScanOptions()
         options.threadCount = threads
-        options.skipPromptingPaths = false
+        // skipPromptingPaths keeps its default: without Full Disk Access, measuring ~/Library/Application Support
+        // would walk into Contacts' folder and raise a privacy prompt.
         return try? DiskTreeScanner(options: options).scan(path).root
     }
 

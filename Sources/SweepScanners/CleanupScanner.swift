@@ -78,7 +78,15 @@ public struct CleanupScanner: Sendable {
             if owner == nil, Exclusions.developerToolCaches.contains(entry.name) { continue }
             if skipApple, key.hasPrefix("com.apple.") { continue }
             let label = names[key.lowercased()] ?? displayName(forCacheFolder: key)
-            let running = environment.runningBundleIDs.contains(key)
+            let running: Bool
+            if owner == nil, Exclusions.deepSearchCaches.contains(entry.name), !entry.name.contains(".") {
+                // A vendor folder ("JetBrains", "Google") is named after no app; any of the vendor's apps that is
+                // open may be using what's inside.
+                let vendor = "com." + entry.name.lowercased() + "."
+                running = environment.runningBundleIDs.contains { $0.lowercased().hasPrefix(vendor) }
+            } else {
+                running = environment.runningBundleIDs.contains(key)
+            }
             let note: String? = nil
             var items: [ScanItem] = []
             if entry.isDirectory, Exclusions.deepSearchCaches.contains(entry.name),
@@ -460,15 +468,19 @@ public enum LaunchItem {
     /// The program a launchd plist starts, with `~` expanded. Nil if the plist can't be read.
     public static func program(ofPlistAt path: String, home: String) -> String? {
         guard let plist = NSDictionary(contentsOfFile: path) else { return nil }
-        var program = (plist["Program"] as? String) ?? (plist["ProgramArguments"] as? [String])?.first
-        guard var resolved = program, !resolved.isEmpty else { return nil }
+        let fromProgramKey = plist["Program"] is String
+        guard var resolved = (plist["Program"] as? String) ?? (plist["ProgramArguments"] as? [String])?.first,
+              !resolved.isEmpty else { return nil }
         if resolved.hasPrefix("~") { resolved = home + resolved.dropFirst() }
-        if !resolved.hasPrefix("/"), let directory = plist["WorkingDirectory"] as? String {
+        // launchd runs `Program` with execv and `ProgramArguments` with execvp, both from WorkingDirectory. So a
+        // relative path is inside WorkingDirectory, except a bare name in ProgramArguments ("node"), which
+        // execvp looks up on PATH; that one stays as it is.
+        if !resolved.hasPrefix("/"), fromProgramKey || resolved.contains("/"),
+           let directory = plist["WorkingDirectory"] as? String {
             resolved = directory + "/" + resolved
         }
-        program = resolved
         // Commands run through a shell or interpreter, like "/bin/sh -c …", always "exist"; that's fine.
-        return program
+        return resolved
     }
 }
 

@@ -62,7 +62,7 @@ indirect enum Expr: Sendable {
     case stringIn(String, Expr, Expr)         // $a in (lo..hi)
     case stringCount(String)                  // #a
     case stringOffset(String, Expr)           // @a[i]
-    case readInt(bits: Int, bigEndian: Bool, Expr)
+    case readInt(bits: Int, bigEndian: Bool, signed: Bool, Expr)
     case hash(String, Expr, Expr)             // hash.sha256(offset, size)
     case unary(String, Expr)
     case binary(String, Expr, Expr)
@@ -283,6 +283,8 @@ struct YaraParser {
     var lexer: YaraLexer
     var current: YaraToken
     var regexAllowed = false
+    /// Names bound by the `for … in` loops being parsed, innermost last.
+    var loopVariables: [String] = []
 
     init(source: String) {
         lexer = YaraLexer(source)
@@ -299,6 +301,7 @@ struct YaraParser {
     mutating func parseFile() -> (rules: [YaraRuleSet.Rule], skipped: [(String, String)]) {
         var rules: [YaraRuleSet.Rule] = []
         var skipped: [(String, String)] = []
+        var seenNames = Set<String>()
         while current.kind != .end {
             if current.text == "import" || current.text == "include" {
                 advance(); advance()
@@ -313,7 +316,14 @@ struct YaraParser {
             advance()
             let name = current.text
             do {
-                rules.append(try parseRule(name: name, isPrivate: isPrivate))
+                let rule = try parseRule(name: name, isPrivate: isPrivate)
+                // Results and string caches are keyed by rule name, so a second rule with the same name would
+                // mix its strings into the first one's.
+                if seenNames.insert(name).inserted {
+                    rules.append(rule)
+                } else {
+                    skipped.append((name, "another rule has the same name"))
+                }
             } catch let error as YaraParseError {
                 skipped.append((name, error.message))
                 skipToRuleEnd()
@@ -329,7 +339,8 @@ struct YaraParser {
     mutating func skipToRuleEnd() {
         regexAllowed = false
         while current.kind != .end {
-            if current.kind == .identifier && current.text == "rule" { return }
+            // "private rule x" and "global rule x": stop before the modifier so the next rule keeps it.
+            if current.kind == .identifier && ["rule", "private", "global"].contains(current.text) { return }
             if current.text == "condition" {
                 // Conditions don't contain braces; the next "}" closes the rule.
                 while current.kind != .end && current.text != "}" { advance() }
@@ -367,7 +378,9 @@ struct YaraParser {
                 }
             case "strings":
                 while current.kind == .variable {
-                    let id = current.text
+                    // Anonymous strings ("$ = ...") each need their own id; the one used here still starts with
+                    // "$", so "them" and "$*" include it, and can't clash with a named string.
+                    let id = current.text == "$" ? "$\u{1}\(order.count)" : current.text
                     advance()
                     guard current.text == "=" else { throw YaraParseError(message: "expected = after \(id)") }
                     // Peek at the raw character to handle hex blocks and regexes.
@@ -393,6 +406,9 @@ struct YaraParser {
                     }
                     var configured = pattern
                     try parseModifiers(&configured)
+                    if case .regex = configured.body, configured.wide || configured.fullword {
+                        throw YaraParseError(message: "wide and fullword regular expressions are not supported")
+                    }
                     strings[id] = configured
                     order.append(id)
                 }
@@ -577,6 +593,8 @@ struct YaraParser {
             let (low, high) = try parseRange()
             try expect(":")
             try expect("(")
+            loopVariables.append(variable)
+            defer { loopVariables.removeLast() }
             let body = try parseOr()
             try expect(")")
             return .forIn(quantifier, variable, low, high, body)
@@ -596,7 +614,7 @@ struct YaraParser {
             advance()
             if current.text == "at" {
                 advance()
-                return .stringAt(token.text, try parseUnary())
+                return .stringAt(token.text, try parseBitwise())
             }
             if current.text == "in" {
                 advance()
@@ -629,7 +647,7 @@ struct YaraParser {
                 let offset = try parseOr()
                 try expect(")")
                 let bits = Int(token.text.filter(\.isNumber)) ?? 8
-                return .readInt(bits: bits, bigEndian: token.text.hasSuffix("be"), offset)
+                return .readInt(bits: bits, bigEndian: token.text.hasSuffix("be"), signed: !token.text.hasPrefix("u"), offset)
             case "hash.sha256", "hash.sha1", "hash.md5":
                 try expect("(")
                 let offset = try parseOr()
@@ -640,7 +658,7 @@ struct YaraParser {
             default:
                 if token.text.contains(".") { throw YaraParseError(message: "module \(token.text) is not supported") }
                 if current.text == "(" { throw YaraParseError(message: "function \(token.text) is not supported") }
-                return token.text.count == 1 ? .variable(token.text) : .ruleRef(token.text)
+                return loopVariables.contains(token.text) ? .variable(token.text) : .ruleRef(token.text)
             }
         case .symbol where token.text == "(":
             advance()
@@ -656,7 +674,10 @@ struct YaraParser {
 enum HexParser {
     static func parse(_ text: String) throws -> [HexToken] {
         var chars = Array(text.filter { !$0.isWhitespace })[...]
-        return try parseSequence(&chars, closing: nil)
+        let tokens = try parseSequence(&chars, closing: nil)
+        // A "|" outside parentheses stops the sequence early; don't quietly match only the part before it.
+        guard chars.isEmpty else { throw YaraParseError(message: "unexpected \(chars.first!) in hex string") }
+        return tokens
     }
 
     private static func parseSequence(_ chars: inout ArraySlice<Character>, closing: Character?) throws -> [HexToken] {
@@ -667,6 +688,7 @@ enum HexParser {
                 chars.removeFirst()
                 var spec = ""
                 while let d = chars.first, d != "]" { spec.append(d); chars.removeFirst() }
+                guard chars.first == "]" else { throw YaraParseError(message: "unclosed [") }
                 chars.removeFirst()
                 if spec == "-" {
                     tokens.append(.jump(min: 0, max: nil))
@@ -718,6 +740,7 @@ final class MatchContext {
     private var hashCache: [String: String] = [:]
     private var currentString: String?
     private var currentRule: YaraRuleSet.Rule!
+    private var evaluating: Set<String> = []
     static let maxMatches = 1_000
 
     let index: PatternIndex?
@@ -738,6 +761,9 @@ final class MatchContext {
 
     func evaluate(rule: YaraRuleSet.Rule) -> Bool {
         if let cached = ruleResults[rule.name] { return cached }
+        // Rules that refer to each other in a circle would recurse forever; the inner reference is false.
+        guard evaluating.insert(rule.name).inserted else { return false }
+        defer { evaluating.remove(rule.name) }
         let saved = currentRule
         currentRule = rule
         let result = truthy(evaluate(rule.condition))
@@ -787,10 +813,10 @@ final class MatchContext {
             guard let i = integer(evaluate(index)) else { return .undefined }
             let found = offsets(of: resolve(id))
             return i >= 1 && Int(i) <= found.count ? .int(Int64(found[Int(i) - 1])) : .undefined
-        case .readInt(let bits, let bigEndian, let offsetExpr):
+        case .readInt(let bits, let bigEndian, let signed, let offsetExpr):
             guard let offset = integer(evaluate(offsetExpr)), offset >= 0 else { return .undefined }
             let width = bits / 8
-            guard Int(offset) + width <= data.count else { return .undefined }
+            guard data.count >= width, offset <= Int64(data.count - width) else { return .undefined }
             var value: UInt64 = 0
             data.withUnsafeBytes { raw in
                 for k in 0..<width {
@@ -798,10 +824,16 @@ final class MatchContext {
                     value = value << 8 | byte
                 }
             }
-            return .int(Int64(value))
+            guard signed else { return .int(Int64(value)) }
+            // int8/int16/int32 are signed: 0xFF read by int8 is -1.
+            switch width {
+            case 1: return .int(Int64(Int8(truncatingIfNeeded: value)))
+            case 2: return .int(Int64(Int16(truncatingIfNeeded: value)))
+            default: return .int(Int64(Int32(truncatingIfNeeded: value)))
+            }
         case .hash(let kind, let offsetExpr, let sizeExpr):
             guard let offset = integer(evaluate(offsetExpr)), let size = integer(evaluate(sizeExpr)),
-                  offset >= 0, size >= 0, Int(offset + size) <= data.count else { return .undefined }
+                  offset >= 0, size >= 0, offset <= Int64(data.count), size <= Int64(data.count) - offset else { return .undefined }
             // Many rules hash the same whole file; compute each digest once.
             let key = "\(kind):\(offset):\(size)"
             if let cached = hashCache[key] { return .text(cached) }
@@ -817,8 +849,11 @@ final class MatchContext {
         case .unary(let op, let operand):
             let value = evaluate(operand)
             switch op {
-            case "not": return .bool(!truthy(value))
-            case "-": return integer(value).map { .int(-$0) } ?? .undefined
+            case "not":
+                // As in YARA, "not" of something that can't be worked out (a read past the end) is still unknown.
+                if case .undefined = value { return .undefined }
+                return .bool(!truthy(value))
+            case "-": return integer(value).map { .int(0 &- $0) } ?? .undefined
             default: return integer(value).map { .int(~$0) } ?? .undefined
             }
         case .anyTrue(let operands):
@@ -847,8 +882,8 @@ final class MatchContext {
             case "+": return .int(a &+ b)
             case "-": return .int(a &- b)
             case "*": return .int(a &* b)
-            case "\\": return b == 0 ? .undefined : .int(a / b)
-            case "%": return b == 0 ? .undefined : .int(a % b)
+            case "\\": return b == 0 ? .undefined : .int(a.dividedReportingOverflow(by: b).partialValue)
+            case "%": return b == 0 ? .undefined : .int(a.remainderReportingOverflow(dividingBy: b).partialValue)
             case "&": return .int(a & b)
             case "|": return .int(a | b)
             case "^": return .int(a ^ b)

@@ -200,12 +200,13 @@ struct CatalogReviewScreen: View {
                             .font(.system(size: 12)).foregroundStyle(Palette.textSecondary)
                     }
                     Spacer()
-                    GradientCheckbox(state: model.state(of: group), theme: model.theme, size: 20, label: "Select everything in \(group.title)") {
-                        withAnimation(.snappy) { model.toggle(group.items) }
+                    // Acts on the items shown: while searching, only the matches, never ones the search hides.
+                    GradientCheckbox(state: model.state(of: items), theme: model.theme, size: 20, label: "Select everything in \(group.title)") {
+                        withAnimation(.snappy) { model.toggle(items) }
                     }
                     .help("Select or deselect everything in this group")
-                    .opacity(model.canSelect(group.items) ? 1 : 0)
-                    .disabled(!model.canSelect(group.items))
+                    .opacity(model.canSelect(items) ? 1 : 0)
+                    .disabled(!model.canSelect(items))
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)

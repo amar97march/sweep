@@ -64,7 +64,8 @@ extension ApplicationsScanner {
         let intel = apps.filter(MachO.isIntelOnly)
         guard !intel.isEmpty else { return nil }
         let items = intel.map { app in
-            ScanItem(id: "intel:" + app.path, title: app.name,
+            // The bundle path, as in the Uninstaller, so the same app counts once.
+            ScanItem(id: app.path, title: app.name,
                      subtitle: ["Intel only", app.shortVersion.map { "version \($0)" },
                                 app.lastUsed.map { "last opened " + $0.formatted(date: .abbreviated, time: .omitted) }]
                         .compactMap { $0 }.joined(separator: " · "),

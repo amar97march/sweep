@@ -111,6 +111,12 @@ public final class DirectoryNode: @unchecked Sendable, Identifiable {
             current.logicalSize -= min(current.logicalSize, logical)
             current.fileCount -= min(current.fileCount, files)
             current.directoryCount -= min(current.directoryCount, directories)
+            // It got smaller, so keep its folder's children largest first.
+            if let parent = current.parent, let index = parent.children.firstIndex(where: { $0 === current }) {
+                parent.children.remove(at: index)
+                let position = parent.children.firstIndex { $0.allocatedSize < current.allocatedSize } ?? parent.children.endIndex
+                parent.children.insert(current, at: position)
+            }
             node = current.parent
         }
         return true

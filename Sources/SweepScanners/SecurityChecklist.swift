@@ -47,11 +47,13 @@ public struct SecurityChecklist: Sendable {
     func fileVault() -> SecurityCheck {
         let output = run("/usr/bin/fdesetup", ["status"]).output
         let fix = Self.settings("com.apple.settings.PrivacySecurity.extension")
+        // While encrypting, fdesetup says "FileVault is On." followed by "Encryption in progress: …", so the
+        // progress line is checked first.
+        if output.contains("Encryption in progress") {
+            return SecurityCheck(id: "fileVault", title: "FileVault", status: .warning, detail: "Encryption is still in progress.", fix: fix)
+        }
         if output.contains("FileVault is On") {
             return SecurityCheck(id: "fileVault", title: "FileVault", status: .good, detail: "Your disk is encrypted: a lost or stolen Mac doesn't give away your files.")
-        }
-        if output.contains("progress") {
-            return SecurityCheck(id: "fileVault", title: "FileVault", status: .warning, detail: "Encryption is still in progress.", fix: fix)
         }
         if output.contains("FileVault is Off") {
             return SecurityCheck(id: "fileVault", title: "FileVault", status: .problem,

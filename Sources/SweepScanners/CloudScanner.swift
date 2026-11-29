@@ -66,7 +66,7 @@ public struct CloudScanner: Sendable {
                                           [entry.changed, file.accessed].compactMap { $0 }.max())
                     continue
                 }
-                guard file.logical >= options.largeFileSize else { continue }
+                guard !file.inPackage, file.logical >= options.largeFileSize else { continue }
                 let name = (file.path as NSString).lastPathComponent
                 let folder = provider.root == iCloud ? Self.iCloudDriveFolder(of: file.path, iCloudRoot: iCloud)
                     : (file.path as NSString).deletingLastPathComponent.replacingOccurrences(of: provider.root, with: provider.name)
@@ -161,21 +161,25 @@ public struct CloudScanner: Sendable {
         let dataless: Bool
         let pinned: Bool
         let accessed: Date?
+        /// Part of a package (a Pages document, a virtual machine): counted, but never offered on its own,
+        /// since taking one file out breaks the document.
+        var inPackage = false
     }
 
     static func files(under root: String) -> [CloudFile] {
         var result: [CloudFile] = []
         let reader = BulkDirectoryReader()
-        var queue = [root]
-        while let folder = queue.popLast() {
+        var queue = [(path: root, inPackage: false)]
+        while let (folder, inPackage) = queue.popLast() {
             reader.read(folder) { entry in
                 if entry.name.hasPrefix(".") { return }
                 let path = folder + "/" + entry.name
                 switch entry.kind {
-                case .directory: queue.append(path)
+                case .directory: queue.append((path, inPackage || FileWalker.isPackage(path, name: entry.name)))
                 case .file:
                     result.append(CloudFile(path: path, logical: entry.logicalSize, allocated: entry.allocatedSize,
-                                            dataless: entry.isDataless, pinned: isPinned(path), accessed: accessDate(path)))
+                                            dataless: entry.isDataless, pinned: isPinned(path), accessed: accessDate(path),
+                                            inPackage: inPackage))
                 default: break
                 }
             }

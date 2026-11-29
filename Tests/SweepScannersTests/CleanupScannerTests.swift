@@ -33,6 +33,17 @@ import Testing
         #expect(item.subtitle?.contains("quit it first") == true)
     }
 
+    @Test func vendorCachesAreNotPreselectedWhileTheVendorsAppIsOpen() throws {
+        let mac = try FakeMac()
+        try mac.file("Library/Caches/JetBrains/IntelliJIdea2024.3/index.bin", bytes: 30_000)
+        let open = CleanupScanner(environment: mac.environment(running: ["com.jetbrains.intellij"])).scan()
+        let item = try #require(open.category("userCaches")?.groups.first?.items.first)
+        #expect(item.title == "IntelliJIdea2024.3")
+        #expect(!item.isSelectedByDefault)
+        let closed = CleanupScanner(environment: mac.environment()).scan()
+        #expect(closed.category("userCaches")?.groups.first?.items.first?.isSelectedByDefault == true)
+    }
+
     @Test func systemCachesSkipApple() throws {
         let mac = try FakeMac()
         try mac.systemFile("/Library/Caches/com.vendor.updater/pkg.bin")
@@ -88,6 +99,23 @@ import Testing
         #expect(items.contains { $0.action.paths.contains { $0.hasSuffix("/com.real.app") } })
     }
 
+    @Test func aCacheFolderSwappedForALinkAfterTheScanIsLeftAlone() throws {
+        let mac = try FakeMac()
+        let thesis = try mac.file("Documents/Thesis/draft.pages", bytes: 50_000)
+        let caches = mac.home + "/Library/Containers/com.sneaky.app/Data/Library/Caches"
+        try mac.file("Library/Containers/com.sneaky.app/Data/Library/Caches/Thesis/blob", bytes: 50_000)
+        let items = CleanupScanner(environment: mac.environment()).scan().allItems
+            .filter { $0.action.paths.contains { $0.hasPrefix(caches) } }
+        #expect(!items.isEmpty)
+
+        // After the scan, the app points its Caches folder at ~/Documents.
+        try FileManager.default.removeItem(atPath: caches)
+        try FileManager.default.createSymbolicLink(atPath: caches, withDestinationPath: mac.home + "/Documents")
+        let records = CleanupPerformer.perform(items, remover: mac.remover, allowAdministrator: false)
+        #expect(records.allSatisfy { !$0.succeeded })
+        #expect(FileManager.default.fileExists(atPath: thesis))
+    }
+
     @Test func sweepsOwnRemovalHistoryIsKept() throws {
         let mac = try FakeMac()
         try mac.file("Library/Logs/Sweep/removals.jsonl", bytes: 50_000)
@@ -104,6 +132,9 @@ import Testing
         try mac.plist("\(agents)/com.me.python.plist", ["Label": "com.me.python", "ProgramArguments": ["python3", "job.py"]])
         try mac.plist("\(agents)/com.me.drive.plist", ["Label": "com.me.drive", "Program": "/Volumes/Backup/tool"])
         try mac.plist("\(agents)/com.gone.helper.plist", ["Label": "com.gone.helper", "Program": "/opt/gone/helper"])
+        // execvp finds "node" on PATH; launchd doesn't look for it in the working directory.
+        try mac.plist("\(agents)/com.me.server.plist", ["Label": "com.me.server", "ProgramArguments": ["node", "server.js"],
+                                                        "WorkingDirectory": mac.root + "/app"])
         let broken = CleanupScanner(environment: mac.environment()).scan().category("brokenLaunchAgents")
         #expect(broken?.groups.flatMap(\.items).map(\.title) == ["com.gone.helper.plist"])
     }

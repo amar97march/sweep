@@ -35,6 +35,19 @@ import Testing
         activity.appActivated(xcode, at: start.addingTimeInterval(20 * 60))
         activity.usageTick(now: start.addingTimeInterval(30 * 60))
         #expect(activity.usage.usage(since: start).first?.seconds == 180, "switched off: nothing more counts")
+
+        // Stepping away: the minute-by-minute ticks before the idle limit don't count the idle time either.
+        activity.recordsUsage = true
+        activity.clearUsageHistory()
+        let later = start.addingTimeInterval(3_600)
+        inputs.lock.withLock { inputs.idle = 0 }
+        activity.appActivated(xcode, at: later)
+        activity.usageTick(now: later.addingTimeInterval(60))
+        for minute in 2...7 {
+            inputs.lock.withLock { inputs.idle = Double(minute - 1) * 60 }
+            activity.usageTick(now: later.addingTimeInterval(Double(minute) * 60))
+        }
+        #expect(activity.usage.usage(since: later).first?.seconds == 60, "only the minute before the last input")
         activity.clearUsageHistory()
         #expect(activity.usage.days.isEmpty)
     }

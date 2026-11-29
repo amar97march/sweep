@@ -23,11 +23,45 @@ import Testing
                                  ProcessTraffic(pid: 11, name: "c2", bytesIn: 300, bytesOut: 30)], app: app)
         #expect(second[chrome]?.received == 800, "500 more from pid 10, and all 300 of the new pid 11")
         #expect(second[chrome]?.sent == 80)
-        // The same process ID under another name is a new process; a smaller count means its flows were reset.
+        // The same process ID under another name is a new process. Without flows, a smaller total may just be a
+        // closed connection, so only growth counts.
         let third = ledger.add([ProcessTraffic(pid: 10, name: "mail", bytesIn: 40, bytesOut: 0),
                                 ProcessTraffic(pid: 11, name: "c2", bytesIn: 100, bytesOut: 30)], app: app)
-        #expect(third[chrome]?.received == 140)
+        #expect(third[chrome]?.received == 40)
         #expect(third[chrome]?.sent == nil || third[chrome]?.sent == 0)
+    }
+
+    @Test func parsesFlowsUnderTheirProcess() {
+        let output = """
+            ,bytes_in,bytes_out,
+            Safari.120,600,60,
+            tcp4 10.0.0.2:52000<->17.1.2.3:443,500,50,
+            tcp6 fe80::1.5000<->fe80::2.443,100,10,
+            udp4 *:*<->*:*,,,
+            launchd.1,0,0,
+            """
+        let readings = NetworkReader.parse(output)
+        #expect(readings.map(\.pid) == [120, 1], "an IPv6 flow ending in .443 isn't a process")
+        #expect(readings[0].flows.map(\.id) == ["tcp4 10.0.0.2:52000<->17.1.2.3:443", "tcp6 fe80::1.5000<->fe80::2.443", "udp4 *:*<->*:*"])
+        #expect(readings[0].flows[1] == ProcessTraffic.Flow(id: "tcp6 fe80::1.5000<->fe80::2.443", bytesIn: 100, bytesOut: 10))
+        #expect(readings[0].flows[2].bytesIn == 0)
+        #expect(readings[1].flows.isEmpty)
+    }
+
+    @Test func ledgerComparesFlowByFlow() {
+        var ledger = TrafficLedger()
+        let app = { (_: pid_t) in chrome }
+        func safari(_ flows: [(String, UInt64)]) -> ProcessTraffic {
+            ProcessTraffic(pid: 7, name: "Safari", bytesIn: flows.reduce(0) { $0 + $1.1 }, bytesOut: 0,
+                           flows: flows.map { ProcessTraffic.Flow(id: $0.0, bytesIn: $0.1, bytesOut: 0) })
+        }
+        _ = ledger.add([safari([("long", 500), ("short", 100)])], app: app)
+        // The short connection closed, so the total went down; only the long one's 10 new bytes moved.
+        #expect(ledger.add([safari([("long", 510)])], app: app)[chrome]?.received == 10)
+        // A connection that opened since the last reading counts in full.
+        #expect(ledger.add([safari([("long", 515), ("new", 2_000)])], app: app)[chrome]?.received == 2_005)
+        // The same addresses with fewer bytes are a new connection.
+        #expect(ledger.add([safari([("long", 515), ("new", 300)])], app: app)[chrome]?.received == 300)
     }
 
     @Test func historyGroupsByAppAndHotspot() {

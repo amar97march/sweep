@@ -59,6 +59,8 @@ public final class UpdaterModel {
     public private(set) var states: [String: RowState] = [:]
     public private(set) var lastChecked: Date?
     public private(set) var isUpdating = false
+    /// The updates of the batch being installed, for "2 of 3 done".
+    public private(set) var batch: [String] = []
     public var ignoreList: UpdateIgnoreList {
         didSet { if ignoreList != oldValue { Preferences.set(try? JSONEncoder().encode(ignoreList), forKey: keyPrefix + "ignoreList") } }
     }
@@ -111,6 +113,8 @@ public final class UpdaterModel {
         phase = .checking
         Task {
             let found = await engine.check()
+            // An update started while checking: showing the list now would wipe its progress.
+            guard !isUpdating else { phase = .ready; return }
             show(found, checkedAt: Date())
         }
     }
@@ -129,6 +133,8 @@ public final class UpdaterModel {
         guard checksDaily, phase != .checking, !isUpdating,
               now.timeIntervalSince(lastChecked ?? .distantPast) >= 86_400 else { return }
         let found = await engine.check()
+        // The user started updating while this ran: keep their progress, and the check runs again later.
+        guard !isUpdating else { return }
         show(found, checkedAt: now)
         let fresh = updates.filter { !notified.contains($0.bundleID + "@" + $0.newVersion) }
         guard !fresh.isEmpty else { return }
@@ -156,6 +162,7 @@ public final class UpdaterModel {
     private func install(_ list: [AppUpdate]) {
         guard !isUpdating, !list.isEmpty else { return }
         isUpdating = true
+        batch = list.map(\.id)
         for update in list { states[update.id] = .waiting }
         Task {
             let appStore = list.filter { if case .appStore = $0.source { true } else { false } }
@@ -173,6 +180,8 @@ public final class UpdaterModel {
                     if wasRunning, update.sourceIsInstalledHere { engine.relaunch(update) }
                 case .skipped(let message), .failed(let message):
                     states[update.id] = .failed(message)
+                    // It may have been quit before the update failed; it was open, so open it again.
+                    if wasRunning, update.sourceIsInstalledHere, !engine.isRunning(update) { engine.relaunch(update) }
                 }
             }
             isUpdating = false
@@ -331,8 +340,10 @@ struct UpdateListScreen: View {
     private var subtitle: String {
         var parts: [String] = []
         if model.isUpdating {
-            let finished = model.states.values.filter { if case .done = $0 { true } else if case .failed = $0 { true } else { false } }.count
-            return "\(finished) of \(model.states.count) done · apps you had open reopen when they're updated"
+            let finished = model.batch.filter { id in
+                switch model.states[id] { case .done?, .failed?: true; default: false }
+            }.count
+            return "\(finished) of \(model.batch.count) done · apps you had open reopen when they're updated"
         }
         if let date = model.lastChecked { parts.append("Checked " + date.formatted(.relative(presentation: .named))) }
         parts.append(model.checksDaily ? "checks daily" : "automatic checks off")

@@ -155,7 +155,7 @@ struct ItemActions: View {
             Button(model.isMarked(item) ? "Unmark" : "Mark for Removal") { model.toggleMark(item) }
                 .disabled(model.isCoveredByMarkedFolder(item))
         }
-        if item.isOpenable { Button("Open in Disk Map") { model.open(item) } }
+        if item.canOpen { Button(item.isOpenable ? "Open in Disk Map" : "Show All Items") { model.open(item) } }
         if let path = item.path { Button("Reveal in Finder") { Finder.reveal(path) } }
     }
 }
@@ -219,7 +219,7 @@ struct LensRow: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
             .strokeBorder((selected ? color.opacity(0.5) : .clear).edge, lineWidth: 1))
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { if item.isOpenable { withAnimation(.spring(duration: 0.45)) { model.open(item) } } }
+        .onTapGesture(count: 2) { if item.canOpen { withAnimation(.spring(duration: 0.45)) { model.open(item) } } }
         .onTapGesture { model.selection = item.id }
         .onHover { over in
             withAnimation(.easeOut(duration: 0.12)) { hovering = over }
@@ -265,7 +265,7 @@ public struct BubbleChart: View {
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2, coordinateSpace: .local) { point in
                     if let bubble = BubbleLayout.hit(bubbles, at: point) {
-                        guard bubble.item.isOpenable else { return }
+                        guard bubble.item.canOpen else { return }
                         zoomAnchor = UnitPoint(x: bubble.center.x / max(proxy.size.width, 1), y: bubble.center.y / max(proxy.size.height, 1))
                         zoomingIn = true
                         withAnimation(.spring(duration: 0.55, bounce: 0.15)) { model.open(bubble.item) }
@@ -614,7 +614,7 @@ struct BubbleTooltip: View {
                     .font(.system(size: 12)).foregroundStyle(LensStyle.textSecondary)
                 if let note = item.statusNote {
                     Text(note).font(.system(size: 12)).foregroundStyle(LensStyle.warning)
-                } else if item.isOpenable {
+                } else if item.canOpen {
                     Text("Double-click to open").font(.system(size: 11)).foregroundStyle(LensStyle.textTertiary)
                 }
             }

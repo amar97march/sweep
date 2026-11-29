@@ -67,7 +67,8 @@ public final class CheckupModel {
     public func stop() {
         scanTask?.cancel()
         scanTask = nil
-        for kind in Self.modules { catalog(kind)?.stop() }
+        // Only the modules Checkup runs: a Declutter scan started from its own screen keeps going.
+        for kind in Self.modules where enabled.contains(kind) { catalog(kind)?.stop() }
         status = [:]
         phase = .intro
     }

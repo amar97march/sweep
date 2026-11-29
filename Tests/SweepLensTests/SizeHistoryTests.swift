@@ -39,6 +39,20 @@ import Testing
         #expect(documents.before != nil && documents.delta >= 300_000)
     }
 
+    @Test func growthHiddenByShrinkingNeighboursIsFound() throws {
+        let base = try TestSandbox.newFolder("growth-hidden")
+        defer { TestSandbox.remove(base) }
+        try write(base + "/Library/Caches/old", bytes: 800_000)
+        try write(base + "/Library/Containers/app/data", bytes: 50_000)
+        let before = SizeSnapshot(of: try scan(base), date: Date(timeIntervalSince1970: 1_000), threshold: 10_000)
+
+        // Library as a whole shrank, but a container inside it grew.
+        try FileManager.default.removeItem(atPath: base + "/Library/Caches/old")
+        try write(base + "/Library/Containers/app/more", bytes: 600_000)
+        let growth = before.growth(of: try scan(base), minimum: 100_000)
+        #expect(growth.map(\.path) == [base + "/Library/Containers/app/more"])
+    }
+
     @Test func previousSizes() {
         let snapshot = SizeSnapshot(root: "/Users/me", date: Date(), sizes: ["/Users/me": 900, "/Users/me/Library": 600],
                                     depth: 2, threshold: 100)

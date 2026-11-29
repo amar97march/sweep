@@ -59,7 +59,8 @@ public final class ActivityModel {
         public var battery: @Sendable () -> (charge: Double?, onBattery: Bool, hasBattery: Bool)
         public var bootTime: @Sendable () -> Date?
         /// Each process's traffic, with the app it counts toward.
-        public var readTraffic: @Sendable () -> (traffic: [ProcessTraffic], apps: [pid_t: EnergyApp]) = { ([], [:]) }
+        /// `traffic` is nil when the reading failed.
+        public var readTraffic: @Sendable () -> (traffic: [ProcessTraffic]?, apps: [pid_t: EnergyApp]) = { (nil, [:]) }
         public var isOnExpensiveNetwork: @Sendable () -> Bool = { false }
         /// Battery capacity relative to design, and cycles, when the Mac has a battery.
         public var batteryHealth: @Sendable () -> (health: Double, cycles: Int?)? = { nil }
@@ -86,7 +87,7 @@ public final class ActivityModel {
                 let traffic = NetworkReader.read()
                 var cache: [String: EnergyApp] = [:]
                 var apps: [pid_t: EnergyApp] = [:]
-                for reading in traffic { apps[reading.pid] = EnergyReader.app(forPID: reading.pid, cache: &cache) }
+                for reading in traffic ?? [] { apps[reading.pid] = EnergyReader.app(forPID: reading.pid, cache: &cache) }
                 return (traffic, apps)
             },
             isOnExpensiveNetwork: { NetworkReader.isOnExpensiveNetwork() },
@@ -173,6 +174,7 @@ public final class ActivityModel {
     @ObservationIgnored private let prefix: String
     @ObservationIgnored private var ledger = EnergyLedger()
     @ObservationIgnored private var trafficLedger = TrafficLedger()
+    @ObservationIgnored private var backgroundGeneration = 0
     @ObservationIgnored private var recorder = UsageRecorder()
     @ObservationIgnored private var usageObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var usageSaved = Date.distantPast
@@ -317,7 +319,10 @@ public final class ActivityModel {
         } else if recorder.current == nil {
             save(recorder.activate(engine.frontmostApp(), at: now), at: now)
         } else {
-            save(recorder.checkpoint(at: now), at: now)
+            // Saved up to the last input, not up to now: the idle minutes before the limit is reached would
+            // otherwise count as use, since stopping later can't take back what a checkpoint saved.
+            let lastInput = max(now.addingTimeInterval(-idle), recorder.current?.since ?? now)
+            save(recorder.checkpoint(at: lastInput), at: now)
         }
     }
 
@@ -410,7 +415,12 @@ public final class ActivityModel {
     func refreshBackground(notify: Bool) async {
         lastBackgroundCheck = Date()
         let engine = engine
+        backgroundGeneration += 1
+        let generation = backgroundGeneration
         let items = await Task.detached(priority: .utility) { engine.listBackgroundItems() }.value
+        // The timer, the folder watcher and opening the tab can each start a read; only the newest one counts.
+        // An older list arriving last would report items as removed, then added again by the next check.
+        guard generation == backgroundGeneration else { return }
         // Listing can fail (sfltool missing); an empty answer must not count as "everything was removed".
         guard !items.isEmpty || knownItems == nil else { return }
         let comparison = BackgroundWatch.compare(known: knownItems, current: items, now: Date())
@@ -448,7 +458,8 @@ public final class ActivityModel {
             for item in items { if let path = item.signedPath, found[path] == nil { found[path] = engine.signer(path) } }
             return (found, engine.launchdState(systemLabels))
         }.value
-        signers = found
+        // Merged, not replaced: a privacy refresh may have added signatures while this one ran.
+        signers.merge(found) { _, new in new }
         launchd = state
     }
 
@@ -506,7 +517,9 @@ public final class ActivityModel {
         energy.record(used, charge: battery.charge, onBattery: battery.onBattery, at: date)
         Storage.save(energy, prefix + "energy")
 
-        let bytes = trafficLedger.add(traffic.traffic) { pid in traffic.apps[pid] ?? .system }
+        // A failed reading keeps the last good one as the baseline; replacing it with nothing would count every
+        // open connection in full next time.
+        let bytes = traffic.traffic.map { trafficLedger.add($0) { pid in traffic.apps[pid] ?? .system } } ?? [:]
         onExpensiveNetwork = expensive
         network.record(bytes, expensive: expensive, at: date)
         Storage.save(network, prefix + "network")
@@ -544,7 +557,7 @@ public final class ActivityModel {
         }.value
         self.permissions = permissions
         keyboardWatchers = watchers
-        signers = found
+        signers.merge(found) { _, new in new }
         privacyChecked = Date()
     }
 
